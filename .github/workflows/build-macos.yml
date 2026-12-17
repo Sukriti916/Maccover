@@ -1,0 +1,42 @@
+name: Build macOS
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: cozydesktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Universal CozyDesktop
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build CozyDesktop.app
+        run: bash scripts/build-app.sh
+
+      - name: Package drag-to-Applications DMG
+        run: bash scripts/package-dmg.sh
+
+      - name: Zip application bundle
+        run: ditto -c -k --keepParent build/CozyDesktop.app build/CozyDesktop.zip
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: CozyDesktop-dmg
+          path: build/CozyDesktop.dmg
+          if-no-files-found: error
+
+      - name: Upload app zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: CozyDesktop-app-zip
+          path: build/CozyDesktop.zip
+          if-no-files-found: error
