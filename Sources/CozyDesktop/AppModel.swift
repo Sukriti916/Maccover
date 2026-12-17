@@ -104,6 +104,11 @@ final class AppModel: ObservableObject {
     @Published var fairyMode: FairyMode = .warmWhite
     @Published var fireplaceOn = false
     @Published var freezeOn = false
+    @Published var walkersOn = true
+    @Published var walkerDensity: WalkerDensity = .normal
+    @Published var timeChoice: TimeOfDayChoice = .auto
+    @Published var dynamicWallpaper = true
+    @Published var phaseLabel = "Day"
     @Published var matchWeather = false
     @Published var cityQuery = ""
     @Published var searchResults: [GeoCity] = []
@@ -127,6 +132,8 @@ final class AppModel: ObservableObject {
 
     private var bannerUntil: Date?
     private var ready = false
+    private var wallpaperToken = 0
+    private var appliedPhase: TimeOfDayPhase?
     private var cancellables = Set<AnyCancellable>()
     private let weatherClient = WeatherClient()
 
@@ -148,6 +155,10 @@ final class AppModel: ObservableObject {
 
     var effectivelyEnabled: Bool {
         enabled && featuresUnlocked
+    }
+
+    var resolvedPhase: TimeOfDayPhase {
+        timeChoice.resolve()
     }
 
     init() {
@@ -215,6 +226,48 @@ final class AppModel: ObservableObject {
         freezeOn = on
     }
 
+    func setWalkers(_ on: Bool) {
+        walkersOn = on
+    }
+
+    func setWalkerDensity(_ density: WalkerDensity) {
+        walkerDensity = density
+    }
+
+    func setTimeChoice(_ choice: TimeOfDayChoice) {
+        timeChoice = choice
+        refreshTimeOfDay(forceWallpaper: true)
+    }
+
+    func setDynamicWallpaper(_ on: Bool) {
+        dynamicWallpaper = on
+        if on {
+            refreshTimeOfDay(forceWallpaper: true)
+        }
+    }
+
+    func refreshTimeOfDay(forceWallpaper: Bool = false) {
+        let phase = resolvedPhase
+        phaseLabel = phase.title
+        guard dynamicWallpaper, !appliedWallpaperID.isEmpty else { return }
+        guard let spec = WallpaperManager.catalog.first(where: { $0.id == appliedWallpaperID }) else { return }
+        if !forceWallpaper && appliedPhase == phase { return }
+        appliedPhase = phase
+        wallpaperToken += 1
+        let token = wallpaperToken
+        DispatchQueue.global(qos: .utility).async {
+            let url = TimeWallpaper.cachedFile(for: spec, phase: phase)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, token == self.wallpaperToken, let url = url else { return }
+                do {
+                    try WallpaperManager.setDesktop(url)
+                } catch {
+                    self.setBanner(error.localizedDescription)
+                }
+            }
+        }
+    }
+
     func setIntensity(_ value: Double) {
         intensity = cozyClampDouble(value, 0, 1)
         matchWeather = false
@@ -242,6 +295,7 @@ final class AppModel: ObservableObject {
             fairyMode = .warmWhite
             fireplaceOn = true
             freezeOn = false
+            walkersOn = true
         case .snowDay:
             scene = .snow
             intensity = 0.9
@@ -249,6 +303,7 @@ final class AppModel: ObservableObject {
             fairyLightsOn = false
             fireplaceOn = false
             freezeOn = false
+            walkersOn = true
         case .quietRain:
             scene = .rain
             intensity = 0.42
@@ -256,6 +311,7 @@ final class AppModel: ObservableObject {
             fairyLightsOn = false
             fireplaceOn = false
             freezeOn = false
+            walkersOn = false
         case .springPetals:
             scene = .petals
             intensity = 0.64
@@ -263,6 +319,7 @@ final class AppModel: ObservableObject {
             fairyLightsOn = false
             fireplaceOn = false
             freezeOn = false
+            walkersOn = false
         case .clear:
             scene = .clear
             intensity = 0
@@ -270,6 +327,7 @@ final class AppModel: ObservableObject {
             fairyLightsOn = false
             fireplaceOn = false
             freezeOn = false
+            walkersOn = false
             controller?.resetSnow()
         }
         controller?.configurationChanged(sceneDidChange: true)
@@ -335,16 +393,25 @@ final class AppModel: ObservableObject {
     }
 
     func applyWallpaper(_ spec: WallpaperSpec) {
-        do {
-            try WallpaperManager.apply(spec)
-            appliedWallpaperID = spec.id
-            setBanner("Wallpaper set to \(spec.title).")
-        } catch {
-            setBanner(error.localizedDescription)
+        appliedWallpaperID = spec.id
+        if dynamicWallpaper {
+            appliedPhase = nil
+            refreshTimeOfDay(forceWallpaper: true)
+            setBanner("\(spec.title) is following \(resolvedPhase.title.lowercased()) light.")
+        } else {
+            do {
+                try WallpaperManager.apply(spec)
+                setBanner("Wallpaper set to \(spec.title).")
+            } catch {
+                setBanner(error.localizedDescription)
+            }
         }
     }
 
     func restoreWallpaper() {
+        dynamicWallpaper = false
+        appliedPhase = nil
+        wallpaperToken += 1
         do {
             try WallpaperManager.restoreOriginals()
             appliedWallpaperID = ""
@@ -478,6 +545,19 @@ final class AppModel: ObservableObject {
         if defaults.object(forKey: DefaultsKey.matchWeather) != nil {
             matchWeather = defaults.bool(forKey: DefaultsKey.matchWeather)
         }
+        if defaults.object(forKey: DefaultsKey.walkers) != nil {
+            walkersOn = defaults.bool(forKey: DefaultsKey.walkers)
+        }
+        if let raw = defaults.string(forKey: DefaultsKey.walkerDensity), let stored = WalkerDensity(rawValue: raw) {
+            walkerDensity = stored
+        }
+        if let raw = defaults.string(forKey: DefaultsKey.timeChoice), let stored = TimeOfDayChoice(rawValue: raw) {
+            timeChoice = stored
+        }
+        if defaults.object(forKey: DefaultsKey.dynamicWallpaper) != nil {
+            dynamicWallpaper = defaults.bool(forKey: DefaultsKey.dynamicWallpaper)
+        }
+        phaseLabel = resolvedPhase.title
         if let name = defaults.string(forKey: DefaultsKey.cityName), defaults.object(forKey: DefaultsKey.cityLat) != nil {
             selectedCityName = name
             selectedLat = defaults.double(forKey: DefaultsKey.cityLat)
@@ -503,6 +583,10 @@ final class AppModel: ObservableObject {
         defaults.set(fairyMode.rawValue, forKey: DefaultsKey.fairyMode)
         defaults.set(fireplaceOn, forKey: DefaultsKey.fire)
         defaults.set(matchWeather, forKey: DefaultsKey.matchWeather)
+        defaults.set(walkersOn, forKey: DefaultsKey.walkers)
+        defaults.set(walkerDensity.rawValue, forKey: DefaultsKey.walkerDensity)
+        defaults.set(timeChoice.rawValue, forKey: DefaultsKey.timeChoice)
+        defaults.set(dynamicWallpaper, forKey: DefaultsKey.dynamicWallpaper)
         defaults.set(appliedWallpaperID, forKey: DefaultsKey.wallpaper)
         if let latitude = selectedLat, let longitude = selectedLon, !selectedCityName.isEmpty {
             defaults.set(selectedCityName, forKey: DefaultsKey.cityName)

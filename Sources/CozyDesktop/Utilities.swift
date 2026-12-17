@@ -21,6 +21,10 @@ enum DefaultsKey {
     static let licenseKey = "cozy.license.key"
     static let licenseInstance = "cozy.license.instance"
     static let licenseActive = "cozy.license.active"
+    static let walkers = "cozy.walkers"
+    static let walkerDensity = "cozy.walkerDensity"
+    static let timeChoice = "cozy.timeChoice"
+    static let dynamicWallpaper = "cozy.dynamicWallpaper"
 }
 
 func cozyRGBA(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat) -> CGColor {

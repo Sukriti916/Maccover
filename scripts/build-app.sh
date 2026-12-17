@@ -71,6 +71,7 @@ compile_arch() {
     -framework Combine \
     -framework CoreGraphics \
     -framework QuartzCore \
+    -framework CoreImage \
     -framework AVFoundation \
     -framework Foundation \
     -o "$output" \

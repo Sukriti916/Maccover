@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         controller.configurationChanged(sceneDidChange: true)
         refreshCadence()
         model.refreshForecastIfNeeded()
+        model.refreshTimeOfDay()
         model.validateLicenseIfNeeded()
         updateStatusItem()
         observeModel()

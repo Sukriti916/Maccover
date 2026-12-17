@@ -12,6 +12,28 @@ struct WorldInput {
     var bury: CGFloat
     var time: CGFloat
     var freeze: Bool
+    var pointerX: CGFloat
+    var pointerY: CGFloat
+    var pointerVX: CGFloat
+    var pointerVY: CGFloat
+    var pointerHere: Bool
+    var walkersOn: Bool
+    var walkerCrowding: CGFloat
+    var phase: TimeOfDayPhase
+}
+
+struct DriftPalette {
+    var shadow: CGColor
+    var body: CGColor
+    var ridge: CGColor
+}
+
+private enum FlakeTint {
+    static let morning = cozyRGBA(1, 0.97, 0.9, 1)
+    static let day = cozyRGBA(0.98, 0.99, 1, 1)
+    static let evening = cozyRGBA(1, 0.86, 0.68, 1)
+    static let night = cozyRGBA(0.74, 0.86, 1, 1)
+    static let lamp = cozyRGBA(1, 0.78, 0.4, 1)
 }
 
 struct RollingDraw {
@@ -183,6 +205,10 @@ final class ScreenWorld {
     private var swirlX: CGFloat = 0
     private var swirlY: CGFloat = 0
     private var swirlStrength: CGFloat = 0
+    var walkers: [WinterWalker] = []
+    var footprints: [SnowFootprint] = []
+    var breaths: [BreathPuff] = []
+    var walkerSpawnDebt: CGFloat = 0
 
     init() {
         lightningWait = CGFloat.random(in: 2...7)
@@ -196,7 +222,7 @@ final class ScreenWorld {
         let clamped = cozyClamp(intensity, 0, 1)
         let count: Int
         switch scene {
-        case .snow: count = Int(clamped * 80)
+        case .snow: count = min(460, Int(170 + clamped * 210))
         case .rain: count = Int(24 + clamped * 50)
         case .storm: count = Int(30 + clamped * 60)
         case .leaves: count = Int(clamped * 28)
@@ -209,6 +235,9 @@ final class ScreenWorld {
         }
         for _ in 0..<count {
             particles.append(makeParticle(scene: scene, inView: true))
+        }
+        if scene == .snow {
+            dock.addUniform(12, cap: 48)
         }
     }
 
@@ -224,6 +253,10 @@ final class ScreenWorld {
         spawnDebt = 0
         emberDebt = 0
         dock = Drift()
+        walkers.removeAll()
+        footprints.removeAll()
+        breaths.removeAll()
+        walkerSpawnDebt = 0
         for id in Array(records.keys) {
             mutateWindow(id) { record in
                 record.drift = Drift()
@@ -274,7 +307,7 @@ final class ScreenWorld {
     }
 
     func step(dt: CGFloat, frames: [TrackedFrame], env: WorldInput) -> Bool {
-        pileCap = env.bury > 0 ? 100 : 44
+        pileCap = env.bury > 0 ? 100.0 : 44.0
         reconcile(frames)
         if env.bury > 0 {
             let add = 24 * dt
@@ -301,6 +334,7 @@ final class ScreenWorld {
             swirlStrength = max(0, swirlStrength - dt * 0.35)
         }
         updateLightning(dt: dt, env: env)
+        updateWalkers(dt: dt, env: env)
         let hardCap = particleCap(for: env.scene, battery: env.battery) + 180
         if particles.count > hardCap {
             particles.removeFirst(particles.count - hardCap)
@@ -314,9 +348,13 @@ final class ScreenWorld {
         ctx.clear(canvas)
         ctx.clip(to: canvas)
         drawAtmosphere(ctx)
+        drawSnow(in: ctx, env: env, minimum: 0, maximum: 1)
         drawParticles(ctx, env: env)
         drawSplashes(ctx)
-        drawPiles(ctx)
+        drawPiles(ctx, env: env)
+        drawCity(in: ctx, env: env)
+        drawWalkers(in: ctx, env: env)
+        drawSnow(in: ctx, env: env, minimum: 2, maximum: 3)
         if env.fairy { drawFairyLights(ctx, env: env) }
         drawSnowballs(ctx)
         drawSnowmen(ctx)
@@ -371,9 +409,10 @@ final class ScreenWorld {
             particle.x = record.frame.minX + record.frame.width * t
             particle.y = record.frame.maxY + height
             particle.vx = record.velocity.dx * 0.22 + CGFloat.random(in: -50...50)
-            particle.vy = -180 - height * 3
-            particle.size = min(6.5, 2 + height * 0.08)
-            particle.depth = 1
+            particle.vy = -120 - height * 2
+            particle.size = min(18, 7 + height * 0.18)
+            particle.depth = 2
+            particle.tint = UInt8(height > 8 ? 6 : 5)
             particles.append(particle)
         }
     }
@@ -478,7 +517,7 @@ final class ScreenWorld {
                 if particle.life <= 0 { remove = true }
             }
             if !remove && (particle.kind == .snow || particle.kind == .rain) {
-                if absorb(particle, oldY: oldY) { remove = true }
+                if absorb(particle, oldY: oldY, time: env.time) { remove = true }
             }
             if !remove && contain(&particle) { remove = true }
             if remove {
@@ -494,11 +533,17 @@ final class ScreenWorld {
         let wind = env.wind * 240
         switch particle.kind {
         case .snow:
-            let flutter = sin(env.time * 0.8 + particle.phase) * 16
-            particle.vx += (wind + flutter - particle.vx) * min(CGFloat(1), dt * 0.7)
-            let fall = -46 - env.intensity * 50
-            particle.vy += (fall - particle.vy) * min(CGFloat(1), dt * 0.25)
-            particle.rotation += particle.spin * dt
+            let depthScale = snowParallax(particle.depth)
+            let breeze = snowBreeze(env.phase)
+            let field = snowWind(x: particle.x, y: particle.y, time: env.time, base: env.wind) * depthScale * breeze
+            let flutter = sin(env.time * (0.85 + CGFloat(particle.depth) * 0.28) + particle.phase) * (5 + CGFloat(particle.depth) * 4)
+            particle.vx += (field + flutter - particle.vx) * min(CGFloat(1), dt * 0.8)
+            let fall = snowFall(depth: particle.depth, intensity: env.intensity)
+            particle.vy += (fall - particle.vy) * min(CGFloat(1), dt * 0.3)
+            let spinScale: CGFloat = particle.depth == 3 ? 0.35 : 1.0
+            particle.rotation += particle.spin * spinScale * dt
+            applyWake(&particle, dt: dt, env: env)
+            _ = wind
         case .rain:
             particle.vx += (wind * 1.35 - particle.vx) * min(CGFloat(1), dt * 1.4)
             if env.scene == .storm {
@@ -559,12 +604,16 @@ final class ScreenWorld {
         }
     }
 
-    private func absorb(_ particle: Particle, oldY: CGFloat) -> Bool {
+    private func absorb(_ particle: Particle, oldY: CGFloat, time: CGFloat) -> Bool {
         let newY = particle.y
         if newY > oldY { return false }
+        if particle.kind == .snow && (particle.depth < 1 || particle.depth > 2) {
+            return false
+        }
         var surface: CGFloat?
         var target: AbsorbTarget = .none
-        if particle.depth == 0 {
+        let hitsWindows = particle.kind == .snow || particle.depth == 0
+        if hitsWindows {
             for (id, record) in records {
                 if particle.x < record.frame.minX || particle.x > record.frame.maxX { continue }
                 let top = record.frame.maxY + record.pileHeight(at: particle.x)
@@ -577,7 +626,7 @@ final class ScreenWorld {
             }
         }
         let groundT = particle.x / max(bounds.width, 1)
-        let ground = groundY + dock.surfaceHeight(normalized: groundT)
+        let ground = particle.kind == .snow ? bankTop(at: particle.x, time: time) : groundY + dock.surfaceHeight(normalized: groundT)
         if oldY >= ground && newY <= ground {
             if surface == nil || ground > surface! {
                 surface = ground
@@ -589,7 +638,7 @@ final class ScreenWorld {
             addSplash(x: particle.x, y: hitY)
             return true
         }
-        let amount = max(CGFloat(0.35), particle.size * 0.24)
+        let amount = max(CGFloat(0.2), min(1.4, particle.size * 0.045))
         switch target {
         case .window(let id):
             mutateWindow(id) { record in
@@ -771,7 +820,7 @@ final class ScreenWorld {
 
     private func spawnRate(for scene: WeatherScene) -> CGFloat {
         switch scene {
-        case .snow: return 28
+        case .snow: return 34
         case .rain: return 76
         case .storm: return 128
         case .leaves: return 10
@@ -784,7 +833,7 @@ final class ScreenWorld {
     private func particleCap(for scene: WeatherScene, battery: Bool) -> Int {
         let base: Int
         switch scene {
-        case .snow: base = 380
+        case .snow: base = 460
         case .rain: base = 460
         case .storm: base = 620
         case .leaves: base = 140
@@ -827,16 +876,45 @@ final class ScreenWorld {
     private func makeSnow(inView: Bool, life: CGFloat) -> Particle {
         var particle = Particle()
         particle.kind = .snow
-        particle.x = CGFloat.random(in: -20...(max(20, bounds.width) + 20))
-        particle.y = inView ? CGFloat.random(in: 0...max(10, bounds.height)) : bounds.height + CGFloat.random(in: 0...36)
-        particle.vx = CGFloat.random(in: -16...16)
-        particle.vy = CGFloat.random(in: -96 ... -40)
-        particle.size = CGFloat.random(in: 2.1...5.4)
-        particle.spin = CGFloat.random(in: -1.4...1.4)
+        particle.x = CGFloat.random(in: -30...(max(30, bounds.width) + 30))
+        particle.y = inView ? CGFloat.random(in: 0...max(10, bounds.height)) : bounds.height + CGFloat.random(in: 0...48)
+        let roll = CGFloat.random(in: 0...1)
+        let layer: Int
+        if roll < 0.40 {
+            layer = 0
+        } else if roll < 0.68 {
+            layer = 1
+        } else if roll < 0.90 {
+            layer = 2
+        } else {
+            layer = 3
+        }
+        particle.depth = layer
+        switch layer {
+        case 0:
+            particle.tint = 0
+            particle.size = CGFloat.random(in: 3.4...6.8)
+            particle.vy = CGFloat.random(in: -32 ... -16)
+            particle.spin = CGFloat.random(in: -0.45...0.45)
+        case 1:
+            particle.tint = UInt8(Int.random(in: 0...4))
+            particle.size = CGFloat.random(in: 7...13)
+            particle.vy = CGFloat.random(in: -64 ... -34)
+            particle.spin = CGFloat.random(in: -1.2...1.2)
+        case 2:
+            particle.tint = UInt8(Int.random(in: 2...6))
+            particle.size = CGFloat.random(in: 11...19)
+            particle.vy = CGFloat.random(in: -98 ... -56)
+            particle.spin = CGFloat.random(in: -1.5...1.5)
+        default:
+            particle.tint = 7
+            particle.size = CGFloat.random(in: 28...46)
+            particle.vy = CGFloat.random(in: -150 ... -88)
+            particle.spin = CGFloat.random(in: -0.4...0.4)
+        }
+        particle.vx = CGFloat.random(in: -12...12)
         particle.life = life
-        particle.depth = CGFloat.random(in: 0...1) < 0.74 ? 0 : 1
         particle.phase = CGFloat.random(in: 0...6.2)
-        particle.tint = UInt8.random(in: 0...3)
         return particle
     }
 
@@ -949,14 +1027,6 @@ final class ScreenWorld {
     }
 
     private func drawParticles(_ ctx: CGContext, env: WorldInput) {
-        ctx.beginPath()
-        for particle in particles where particle.kind == .snow {
-            let radius = particle.size * 0.5
-            ctx.addEllipse(in: CGRect(x: particle.x - radius, y: particle.y - radius, width: particle.size, height: particle.size))
-        }
-        ctx.setFillColor(cozyRGBA(0.97, 0.98, 1, 0.94))
-        ctx.fillPath()
-
         ctx.setLineCap(.round)
         ctx.setLineWidth(env.scene == .storm ? 1.35 : 1.1)
         ctx.setStrokeColor(env.scene == .storm ? cozyRGBA(0.78, 0.86, 1, 0.72) : cozyRGBA(0.82, 0.9, 1, 0.62))
@@ -1023,30 +1093,277 @@ final class ScreenWorld {
         }
     }
 
-    private func drawPiles(_ ctx: CGContext) {
-        for record in records.values {
-            strokeDrift(record.drift.bins, x0: record.frame.minX, x1: record.frame.maxX, baseY: record.frame.maxY, lag: record.drift.lag, ctx: ctx)
-        }
-        strokeDrift(dock.bins, x0: 0, x1: bounds.width, baseY: groundY, lag: 0, ctx: ctx)
+    func dockHeight(normalized t: CGFloat) -> CGFloat {
+        dock.surfaceHeight(normalized: t)
     }
 
-    private func strokeDrift(_ bins: [CGFloat], x0: CGFloat, x1: CGFloat, baseY: CGFloat, lag: CGFloat, ctx: CGContext) {
+    private func driftPalette(_ phase: TimeOfDayPhase) -> DriftPalette {
+        switch phase {
+        case .morning:
+            return DriftPalette(
+                shadow: cozyRGBA(0.62, 0.74, 0.86, 0.55),
+                body: cozyRGBA(0.98, 0.96, 0.9, 0.94),
+                ridge: cozyRGBA(1, 0.98, 0.9, 0.95)
+            )
+        case .day:
+            return DriftPalette(
+                shadow: cozyRGBA(0.58, 0.74, 0.9, 0.5),
+                body: cozyRGBA(0.97, 0.99, 1, 0.96),
+                ridge: cozyRGBA(1, 1, 1, 0.98)
+            )
+        case .evening:
+            return DriftPalette(
+                shadow: cozyRGBA(0.42, 0.4, 0.62, 0.55),
+                body: cozyRGBA(0.98, 0.9, 0.8, 0.94),
+                ridge: cozyRGBA(1, 0.86, 0.62, 0.95)
+            )
+        case .night:
+            return DriftPalette(
+                shadow: cozyRGBA(0.28, 0.36, 0.55, 0.6),
+                body: cozyRGBA(0.78, 0.86, 0.98, 0.94),
+                ridge: cozyRGBA(0.9, 0.95, 1, 0.9)
+            )
+        }
+    }
+
+    private func snowParallax(_ depth: Int) -> CGFloat {
+        switch depth {
+        case 0: return 0.32
+        case 1: return 0.72
+        case 2: return 1.05
+        default: return 1.45
+        }
+    }
+
+    private func snowBreeze(_ phase: TimeOfDayPhase) -> CGFloat {
+        switch phase {
+        case .morning: return 1.18
+        case .day: return 1
+        case .evening: return 0.82
+        case .night: return 0.62
+        }
+    }
+
+    private func snowFall(depth: Int, intensity: CGFloat) -> CGFloat {
+        let base: CGFloat
+        switch depth {
+        case 0: base = -24
+        case 1: base = -48
+        case 2: base = -78
+        default: base = -118
+        }
+        return base - intensity * (depth == 0 ? 8 : 18)
+    }
+
+    private func snowWind(x: CGFloat, y: CGFloat, time: CGFloat, base: CGFloat) -> CGFloat {
+        let gust = sin(time * 0.33 + y * 0.0032) * 32
+        let ribbon = sin(time * 0.61 + x * 0.0055 + y * 0.0016) * 40
+        let eddy = sin(time * 1.04 + x * 0.017) * cos(time * 0.46 + y * 0.011) * 20
+        return base * 150 + gust + ribbon + eddy
+    }
+
+    private func applyWake(_ particle: inout Particle, dt: CGFloat, env: WorldInput) {
+        guard env.pointerHere else { return }
+        let speed = hypot(env.pointerVX, env.pointerVY)
+        guard speed > 35 else { return }
+        let dx = particle.x - env.pointerX
+        let dy = particle.y - env.pointerY
+        let distance = hypot(dx, dy)
+        guard distance < 70, distance > 2 else { return }
+        let influence = (1 - distance / 70) * 0.2
+        particle.vx += env.pointerVX * influence * 0.035
+        particle.vy += env.pointerVY * influence * 0.015
+        particle.vx += (-dy / distance) * influence * 180 * dt
+        particle.vy += (dx / distance) * influence * 180 * dt
+    }
+
+    private func drawSnow(in ctx: CGContext, env: WorldInput, minimum: Int, maximum: Int) {
+        ctx.saveGState()
+        ctx.interpolationQuality = env.battery ? .low : .medium
+        let atlas = SnowflakeAtlas.shared
+        for particle in particles where particle.kind == .snow && particle.depth >= minimum && particle.depth <= maximum {
+            guard let image = atlas.image(at: Int(particle.tint)) else { continue }
+            let warmth = lampWarmth(x: particle.x, y: particle.y, phase: env.phase, time: env.time)
+            let side = particle.size
+            let rect = CGRect(x: -side * 0.5, y: -side * 0.5, width: side, height: side)
+            ctx.saveGState()
+            ctx.translateBy(x: particle.x, y: particle.y)
+            ctx.rotate(by: particle.rotation)
+            ctx.clip(to: rect, mask: image)
+            ctx.setFillColor(baseFlakeTint(env.phase))
+            let fade: CGFloat
+            switch particle.depth {
+            case 0: fade = 0.4
+            case 3: fade = 0.48
+            case 1: fade = 0.78
+            default: fade = 0.92
+            }
+            ctx.setAlpha(fade * (0.86 + 0.14 * abs(sin(particle.phase))))
+            ctx.fill(rect)
+            if warmth > 0.08 {
+                ctx.setFillColor(FlakeTint.lamp)
+                ctx.setAlpha(warmth * 0.8)
+                ctx.fill(rect)
+            }
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
+    }
+
+    private func baseFlakeTint(_ phase: TimeOfDayPhase) -> CGColor {
+        switch phase {
+        case .morning: return FlakeTint.morning
+        case .day: return FlakeTint.day
+        case .evening: return FlakeTint.evening
+        case .night: return FlakeTint.night
+        }
+    }
+
+    private func lampWarmth(x: CGFloat, y: CGFloat, phase: TimeOfDayPhase, time: CGFloat) -> CGFloat {
+        guard phase == .evening || phase == .night else { return 0 }
+        let bank = bankTop(at: x, time: time)
+        if y < bank - 2 || y > bank + 84 { return 0 }
+        var best = CGFloat(1000)
+        var lamp = CGFloat(36)
+        let limit = bounds.width + 148
+        while lamp < limit {
+            let delta = abs(x - lamp)
+            if delta < best { best = delta }
+            lamp += 148
+        }
+        let horizontal = max(0, 1 - best / 32)
+        let vertical = max(0, 1 - (y - bank) / 78)
+        return horizontal * vertical
+    }
+
+    private func drawPiles(_ ctx: CGContext, env: WorldInput) {
+        let colors = driftPalette(env.phase)
+        for record in records.values {
+            drawSculpted(
+                bins: record.drift.bins,
+                x0: record.frame.minX,
+                x1: record.frame.maxX,
+                baseY: record.frame.maxY,
+                lag: record.drift.lag,
+                lift: 0,
+                icicles: true,
+                ctx: ctx,
+                env: env,
+                colors: colors
+            )
+        }
+        drawGroundBank(ctx, env: env, colors: colors)
+    }
+
+    private func drawGroundBank(_ ctx: CGContext, env: WorldInput, colors: DriftPalette) {
+        guard bounds.width > 8 else { return }
+        let samples = 48
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: 0, y: groundY))
+        for index in 0..<samples {
+            let x = bounds.width * CGFloat(index) / CGFloat(samples - 1)
+            ctx.addLine(to: CGPoint(x: x, y: bankTop(at: x, time: env.time)))
+        }
+        ctx.addLine(to: CGPoint(x: bounds.width, y: groundY))
+        ctx.closePath()
+        ctx.setFillColor(colors.shadow)
+        ctx.fillPath()
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: 0, y: groundY + 3))
+        for index in 0..<samples {
+            let x = bounds.width * CGFloat(index) / CGFloat(samples - 1)
+            ctx.addLine(to: CGPoint(x: x, y: bankTop(at: x, time: env.time) - 2))
+        }
+        ctx.addLine(to: CGPoint(x: bounds.width, y: groundY + 3))
+        ctx.closePath()
+        ctx.setFillColor(colors.body)
+        ctx.fillPath()
+        ctx.setStrokeColor(colors.ridge)
+        ctx.setLineWidth(1.3)
+        ctx.beginPath()
+        for index in 0..<samples {
+            let x = bounds.width * CGFloat(index) / CGFloat(samples - 1)
+            let y = bankTop(at: x, time: env.time)
+            if index == 0 {
+                ctx.move(to: CGPoint(x: x, y: y))
+            } else {
+                ctx.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+        ctx.strokePath()
+        if env.phase == .evening || env.phase == .night {
+            var lamp = CGFloat(36)
+            while lamp < bounds.width {
+                let y = bankTop(at: lamp, time: env.time)
+                ctx.setFillColor(cozyRGBA(1, 0.72, 0.32, env.phase == .night ? 0.22 : 0.14))
+                ctx.fillEllipse(in: CGRect(x: lamp - 26, y: y - 5, width: 52, height: 14))
+                lamp += 148
+            }
+        }
+    }
+
+    private func drawSculpted(bins: [CGFloat], x0: CGFloat, x1: CGFloat, baseY: CGFloat, lag: CGFloat, lift: CGFloat, icicles: Bool, ctx: CGContext, env: WorldInput, colors: DriftPalette) {
         guard bins.count > 1, x1 > x0 + 1 else { return }
         var mass: CGFloat = 0
         for value in bins { mass += value }
-        if mass < 1.2 { return }
+        if mass < 1.2 && lift < 1 { return }
         let shift = -lag
+        let step = (x1 - x0) / CGFloat(bins.count)
+        func ridge(_ index: Int) -> CGPoint {
+            let x = x0 + shift + step * (CGFloat(index) + 0.5)
+            let wave = sin(x * 0.09 + env.time * 0.2) * 1.5 + sin(x * 0.23) * 0.7
+            return CGPoint(x: x, y: baseY + lift + bins[index] + wave)
+        }
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x0 + shift, y: baseY - 3))
+        for index in 0..<bins.count {
+            let point = ridge(index)
+            ctx.addLine(to: CGPoint(x: point.x, y: point.y - 2))
+        }
+        ctx.addLine(to: CGPoint(x: x1 + shift, y: baseY - 3))
+        ctx.closePath()
+        ctx.setFillColor(colors.shadow)
+        ctx.fillPath()
         ctx.beginPath()
         ctx.move(to: CGPoint(x: x0 + shift, y: baseY))
-        let step = (x1 - x0) / CGFloat(bins.count)
         for index in 0..<bins.count {
-            let x = x0 + shift + step * (CGFloat(index) + 0.5)
-            ctx.addLine(to: CGPoint(x: x, y: baseY + bins[index]))
+            ctx.addLine(to: ridge(index))
         }
         ctx.addLine(to: CGPoint(x: x1 + shift, y: baseY))
         ctx.closePath()
-        ctx.setFillColor(cozyRGBA(0.96, 0.98, 1, 0.94))
+        ctx.setFillColor(colors.body)
         ctx.fillPath()
+        ctx.setStrokeColor(colors.ridge)
+        ctx.setLineWidth(1.15)
+        ctx.beginPath()
+        for index in 0..<bins.count {
+            let point = ridge(index)
+            if index == 0 { ctx.move(to: point) } else { ctx.addLine(to: point) }
+            if sin(env.time * 3.4 + CGFloat(index) * 1.7) > 0.86 && bins[index] > 2 {
+                ctx.setFillColor(colors.ridge)
+            }
+        }
+        ctx.strokePath()
+        ctx.setFillColor(cozyRGBA(1, 1, 1, 0.85))
+        for index in stride(from: 0, to: bins.count, by: 3) where bins[index] > 3 {
+            if sin(env.time * 4 + CGFloat(index)) > 0.72 {
+                let point = ridge(index)
+                ctx.fillEllipse(in: CGRect(x: point.x - 0.8, y: point.y - 0.4, width: 1.6, height: 1.6))
+            }
+        }
+        if icicles {
+            ctx.setFillColor(cozyRGBA(0.82, 0.92, 1, 0.55))
+            for index in stride(from: 2, to: bins.count - 1, by: 5) where bins[index] > 7 {
+                let point = ridge(index)
+                let length = 4 + bins[index] * 0.12
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: point.x - 1.2, y: baseY))
+                ctx.addLine(to: CGPoint(x: point.x + 1.2, y: baseY))
+                ctx.addLine(to: CGPoint(x: point.x, y: baseY - length))
+                ctx.closePath()
+                ctx.fillPath()
+            }
+        }
     }
 
     private func drawFairyLights(_ ctx: CGContext, env: WorldInput) {

@@ -31,6 +31,11 @@ final class DesktopController {
     private var mouseHistory: [(CGPoint, TimeInterval)] = []
     private var lastSwirl: TimeInterval = 0
     private var rolling: RollingSnowball?
+    private var pointerVX: CGFloat = 0
+    private var pointerVY: CGFloat = 0
+    private var lastPointer = CGPoint.zero
+    private var lastPointerSample: TimeInterval = 0
+    private var timeCheck: CGFloat = 0
 
     init(model: AppModel) {
         self.model = model
@@ -132,17 +137,29 @@ final class DesktopController {
             buryRemaining = max(0, buryRemaining - dt)
         }
         setVisible(true)
-        notePointer(NSEvent.mouseLocation, now: now)
+        let mouse = NSEvent.mouseLocation
+        if lastPointerSample > 0 {
+            let elapsed = CGFloat(max(0.008, now - lastPointerSample))
+            pointerVX = cozyClamp((mouse.x - lastPointer.x) / elapsed, -700, 700)
+            pointerVY = cozyClamp((mouse.y - lastPointer.y) / elapsed, -700, 700)
+        }
+        lastPointer = mouse
+        lastPointerSample = now
+        timeCheck += dt
+        if timeCheck > 120 {
+            timeCheck = 0
+            model.refreshTimeOfDay()
+        }
+        notePointer(mouse, now: now)
         if globalMonitor == nil {
             let down = (NSEvent.pressedMouseButtons & 1) != 0
             let option = NSEvent.modifierFlags.contains(.option)
             setPrimary(down: down, option: option, global: NSEvent.mouseLocation, clickCount: 1, now: now)
         }
 
-        let env = makeInput()
         var chimed = false
         for (id, world) in worlds {
-            if world.step(dt: dt, frames: snapshot.frames[id] ?? [], env: env) {
+            if world.step(dt: dt, frames: snapshot.frames[id] ?? [], env: input(for: id)) {
                 chimed = true
             }
         }
@@ -158,7 +175,7 @@ final class DesktopController {
     func draw(displayID: CGDirectDisplayID, in ctx: CGContext, bounds: CGRect) {
         ctx.clear(bounds)
         guard model.effectivelyEnabled, !fullscreenPaused, let world = worlds[displayID] else { return }
-        world.draw(in: ctx, env: makeInput(), rolling: rollingDraw(for: displayID))
+        world.draw(in: ctx, env: input(for: displayID), rolling: rollingDraw(for: displayID))
     }
 
     func configurationChanged(sceneDidChange: Bool) {
@@ -273,8 +290,26 @@ final class DesktopController {
             fairyMode: model.fairyMode,
             bury: buryRemaining,
             time: clock,
-            freeze: model.freezeOn
+            freeze: model.freezeOn,
+            pointerX: 0,
+            pointerY: 0,
+            pointerVX: pointerVX,
+            pointerVY: pointerVY,
+            pointerHere: false,
+            walkersOn: model.walkersOn,
+            walkerCrowding: CGFloat(model.walkerDensity.crowding),
+            phase: model.resolvedPhase
         )
+    }
+
+    private func input(for id: CGDirectDisplayID) -> WorldInput {
+        var env = makeInput()
+        guard let screen = screen(for: id) else { return env }
+        let mouse = NSEvent.mouseLocation
+        env.pointerX = mouse.x - screen.frame.minX
+        env.pointerY = mouse.y - screen.frame.minY
+        env.pointerHere = screen.frame.contains(mouse)
+        return env
     }
 
     private func setVisible(_ visible: Bool) {

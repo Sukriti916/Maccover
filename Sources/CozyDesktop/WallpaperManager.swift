@@ -66,6 +66,10 @@ enum WallpaperManager {
 
     static func apply(_ spec: WallpaperSpec) throws {
         guard let url = fileURL(for: spec) else { throw WallpaperError.missingFile }
+        try setDesktop(url)
+    }
+
+    static func setDesktop(_ url: URL) throws {
         rememberOriginalsIfNeeded()
         let options: [NSWorkspace.DesktopImageOptionKey: Any] = [
             .allowClipping: true,

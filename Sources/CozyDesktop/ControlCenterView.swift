@@ -17,6 +17,7 @@ struct ControlCenterView: View {
                 presets
                 scenes
                 sliders
+                timeOfDay
                 weather
                 wallpapers
                 toys
@@ -149,6 +150,39 @@ struct ControlCenterView: View {
         .padding(10)
         .background(Color.white.opacity(0.04))
         .cornerRadius(12)
+    }
+
+    private var timeOfDay: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Time of Day")
+            Text(model.timeChoice == .auto ? "Live clock · \(model.phaseLabel)" : "Preview · \(model.phaseLabel)")
+                .font(.system(size: 12))
+                .foregroundColor(Color.white.opacity(0.7))
+            Picker("Time", selection: Binding(get: { model.timeChoice }, set: { model.setTimeChoice($0) })) {
+                ForEach(TimeOfDayChoice.allCases) { choice in
+                    Text(choice.title).tag(choice)
+                }
+            }
+            .pickerStyle(SegmentedPickerStyle())
+            CozySwitch(
+                title: "Dynamic Time Wallpaper",
+                subtitle: "Restyle the selected bundled wallpaper for the hour",
+                isOn: Binding(get: { model.dynamicWallpaper }, set: { model.setDynamicWallpaper($0) })
+            )
+            CozySwitch(
+                title: "Small City & Walkers",
+                subtitle: "Skyline, streetlamps, and people along the snowbank",
+                isOn: Binding(get: { model.walkersOn }, set: { model.setWalkers($0) })
+            )
+            if model.walkersOn {
+                Picker("Crowd", selection: Binding(get: { model.walkerDensity }, set: { model.setWalkerDensity($0) })) {
+                    ForEach(WalkerDensity.allCases) { density in
+                        Text(density.title).tag(density)
+                    }
+                }
+                .pickerStyle(SegmentedPickerStyle())
+            }
+        }
     }
 
     private var weather: some View {

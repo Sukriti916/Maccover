@@ -10,6 +10,8 @@ The menu-bar icon opens a control center. A transparent overlay covers each disp
 - Five presets: Cozy Night, Snow Day, Quiet Rain, Spring Petals, Clear
 - Ten scenes: Snow, Rain with window splashes, Storm, Autumn Leaves, Cherry Petals, Fireflies, Meteors, Mist, Clouds, Clear
 - Intensity and wind
+- Layered snow sprites, sculpted drifts, and a miniature winter street with walkers
+- Time of day (Auto, Morning, Day, Evening, Night) that retints the snow, lights the streetlamps, and can restyle a bundled wallpaper
 - City search and live forecast from the Open-Meteo geocoding and forecast APIs (no API key). WMO weather codes map onto scenes
 - Six bundled winter wallpapers, plus one-click restore of the desktop image that was set before the first change
 - Snow that settles on window tops and along the Dock, rides with a slow drag, and breaks loose when a window is shaken
@@ -133,7 +135,7 @@ Wallpapers in `Resources/Wallpapers/`:
 - Rain Glasshouse — `rain-glasshouse.jpg`
 - Snowbound Bookshop — `snowbound-bookshop.jpg`
 
-The first time a wallpaper is applied, CozyDesktop stores each display's current desktop URL and can put it back with **Restore Original Wallpaper**.
+The first time a wallpaper is applied, CozyDesktop stores each display's current desktop URL and can put it back with **Restore Original Wallpaper**. Dynamic Time Wallpaper, on by default, writes a graded Morning, Day, Evening, or Night JPEG into Application Support and points the desktop at that file. Restore turns dynamic mode off so the saved original stays put.
 
 ## Behavior notes
 
