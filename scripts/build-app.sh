@@ -62,7 +62,7 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 compile_arch() {
   local arch="$1"
   local output="$2"
-  echo "Compiling $arch…"
+  echo "Compiling ${arch}..."
   xcrun swiftc -O -wmo -swift-version 5 \
     -target "${arch}-apple-macos13.0" \
     -sdk "$SDK" \
@@ -93,7 +93,7 @@ if [[ "$IDENTITY" == "-" ]]; then
   echo "Ad-hoc signing…"
   codesign --force --sign - "$APP"
 else
-  echo "Developer ID signing with hardened runtime ($IDENTITY)…"
+  echo "Developer ID signing with hardened runtime (${IDENTITY})..."
   codesign --force --options runtime --timestamp --entitlements "$ROOT/scripts/entitlements.plist" --sign "$IDENTITY" "$APP"
 fi
 
